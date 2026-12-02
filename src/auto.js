@@ -176,15 +176,25 @@ export function tagInstruction(tagName = DEFAULT_TAG) {
 
 // -- Cooldown -------------------------------------------------------------------
 
-function isOwnOrSystem(message) {
-    return !message || message.is_system || Boolean(message.extra?.spicyapi);
+/**
+ * Messages that are never replies: this extension's pictures, SillyTavern's tool-call notes and
+ * SillyTavern's own system messages (help, narrator, comments and so on, which all carry a type).
+ * Hidden messages are not skipped: hiding sets `is_system` on a normal message, and counting only
+ * visible replies made the count drop and climb back when messages were hidden (for example by
+ * MemoryBooks), which blocked pictures long after the cooldown or let them through too soon.
+ */
+function isNotAReply(message) {
+    if (!message || typeof message !== 'object') return true;
+    const extra = message.extra;
+    return Boolean(extra?.spicyapi || extra?.tool_invocations || extra?.type);
 }
 
 /**
- * Counts the AI's replies in a chat, for the cooldown. Messages this extension posted, system
- * messages and hidden messages do not count. When the newest counted message is the user's, the
- * reply being written right now counts as well, so a picture asked for while the reply is still
- * being generated is attributed to that reply.
+ * Counts the AI's replies in a chat, for the cooldown. Hidden replies count too, so the count
+ * depends only on the replies written, not on which are hidden right now. Messages this extension
+ * posted, tool-call notes and system messages do not count. When the newest counted message is the
+ * user's, the reply being written right now counts as well, so a picture asked for while the reply
+ * is still being generated is attributed to that reply.
  * @param {any[]} chat
  */
 export function countReplies(chat) {
@@ -192,7 +202,7 @@ export function countReplies(chat) {
     let replies = 0;
     let lastIsUser = false;
     for (const message of messages) {
-        if (isOwnOrSystem(message)) continue;
+        if (isNotAReply(message)) continue;
         if (message.is_user) {
             lastIsUser = true;
         } else {

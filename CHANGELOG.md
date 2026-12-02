@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-shiro.2 (Rayan's fork)
+
+- The cooldown for automatic pictures counts hidden replies too, so hiding messages (for example MemoryBooks' auto-hide) no longer blocks pictures long after the cooldown or lets them through too soon. Fixes spicyapi-ai/sillytavern-spicyapi#1.
+
 ## 0.2.0 (unreleased)
 
 The AI can show a picture when the story calls for it. Off by default.

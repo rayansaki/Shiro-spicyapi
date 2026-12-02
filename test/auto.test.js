@@ -113,12 +113,19 @@ test('the instruction names the configured tag and stays neutral', () => {
 const user = text => ({ is_user: true, mes: text });
 const ai = text => ({ is_user: false, mes: text });
 
+// The shapes SillyTavern saves: tool-call notes carry `extra.tool_invocations`, its own system
+// messages (help, /sys narrator, /comment) carry `extra.type`, and hiding only sets `is_system`.
+const toolCalls = () => ({ is_user: false, is_system: true, mes: 'tool calls', extra: { isSmallSys: true, tool_invocations: [] } });
+const systemNote = text => ({ is_user: false, is_system: true, mes: text, extra: { type: 'narrator' } });
+const hidden = message => ({ ...message, is_system: true });
+
 test('replies are counted without system messages and pictures from this extension', () => {
     const chat = [
         ai('greeting'),
         user('hi'),
         ai('reply 1'),
-        { is_system: true, mes: 'tool calls' },
+        toolCalls(),
+        systemNote('note'),
         { is_user: false, is_system: false, mes: 'picture', extra: { spicyapi: { taskId: 'job_1' } } },
         user('next'),
         ai('reply 2'),
@@ -128,7 +135,7 @@ test('replies are counted without system messages and pictures from this extensi
 
 test('a reply that is still being written counts when the user spoke last', () => {
     assert.equal(countReplies([ai('greeting'), user('hi')]), 2);
-    assert.equal(countReplies([ai('greeting'), user('hi'), { is_system: true, mes: 'note' }]), 2);
+    assert.equal(countReplies([ai('greeting'), user('hi'), systemNote('note')]), 2);
     assert.equal(countReplies([]), 0);
     assert.equal(countReplies(null), 0);
 });
@@ -142,6 +149,31 @@ test('the cooldown allows one picture every N replies', () => {
     assert.equal(cooldownAllows({ replies: 5, lastReplies: 5, every: 1 }), false, 'never two for one reply');
     assert.equal(repliesUntilAllowed({ replies: 6, lastReplies: 5, every: 3 }), 2);
     assert.equal(repliesUntilAllowed({ replies: 9, lastReplies: 5, every: 3 }), 0);
+});
+
+test('hidden replies still count, so hiding messages does not change the count', () => {
+    const chat = [ai('greeting'), user('one'), ai('reply 1'), user('two'), ai('reply 2'), user('three'), ai('reply 3')];
+    const before = countReplies(chat);
+    const afterHiding = chat.map((message, index) => (index < 5 ? hidden(message) : message));
+    assert.equal(countReplies(afterHiding), before);
+    assert.equal(countReplies([hidden(ai('greeting')), hidden(user('hi'))]), 2, 'a hidden user message still starts a reply');
+});
+
+test('hiding earlier messages neither blocks nor hurries the next picture (issue #1)', () => {
+    // A picture 16 replies ago, cooldown 2. Then MemoryBooks hides the first 31 messages, which
+    // leaves the visible count just one above the stored one, as in the report.
+    const chat = [ai('greeting')];
+    for (let i = 1; i <= 20; i++) chat.push(user(`u${i}`), ai(`r${i}`));
+    const lastReplies = countReplies(chat.slice(0, 9)); // when the picture was made
+    for (let i = 0; i < 31; i++) chat[i] = hidden(chat[i]);
+    chat.push(user('next'));
+    assert.equal(cooldownAllows({ replies: countReplies(chat), lastReplies, every: 2 }), true, 'not blocked long after the cooldown');
+
+    // Right after a picture, hiding must not reset the cooldown.
+    const fresh = [ai('greeting'), user('a'), ai('b'), user('c')];
+    const justNow = countReplies(fresh);
+    const hiddenFresh = fresh.map((message, index) => (index < 3 ? hidden(message) : message));
+    assert.equal(cooldownAllows({ replies: countReplies(hiddenFresh), lastReplies: justNow, every: 2 }), false, 'not let through too soon');
 });
 
 test('the cooldown starts over when messages were deleted', () => {
