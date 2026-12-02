@@ -95,7 +95,7 @@ const NO_AUTO_TYPES = new Set(['quiet', 'impersonate', 'first_message', 'command
 // Neutral instructions for the chat model when it writes the prompt. The extension ships no
 // prompt presets, styles or example content of its own.
 const WRITE_INSTRUCTIONS = {
-    image: 'Pause the story; do not continue it. Write one prompt for an image generator that shows the current moment of this scene as a single picture. Describe who is in the frame and how they look (from the character descriptions, not by name), what they are doing, their expressions, the setting, the lighting and the camera framing. Use concrete visual words and no dialogue. Keep it under 90 words. Reply with the prompt only.',
+    image: 'Pause the story; do not continue it. Write one photorealistic prompt for an image generator that shows the current moment of this scene as a single picture, in natural sentences. For each person in the frame, in this order: explicit adult age, face and expression, eyes and makeup, skin, hair, clothing from top to bottom including legwear and state of dress, then pose and hands (from the character descriptions, not by name). Then the setting, the lighting and the camera framing. Describe only what a camera would see, name what is there rather than what isn\'t, and use no dialogue. At most 300 words. Reply with the prompt only.',
     t2v: 'Pause the story; do not continue it. Write one prompt for a text-to-video generator that shows the next few seconds of this scene. Describe who is in the frame and how they look (from the character descriptions, not by name), what they do, the camera movement, the setting, the lighting and the sound. Keep it under 90 words. Reply with the prompt only.',
     i2v: 'Pause the story; do not continue it. A picture from this scene is about to be turned into a short video clip. Write one prompt for an image-to-video generator that describes only what happens in the clip: the movement, the expressions, the camera movement and the ambient sound, matching the current moment of the story. Do not describe the picture itself. Keep it under 60 words. Reply with the prompt only.',
 };
@@ -902,7 +902,7 @@ const TOOL_DESCRIPTION = [
     'Do not call it on every reply. After it returns, continue the story as usual.',
 ].join(' ');
 
-const TOOL_PROMPT_DESCRIPTION = 'A description of the picture for the image model: who is in the frame and how they look (describe them, do not only name them), what they are doing, the setting, the lighting and the camera framing. Concrete visual words, no dialogue, under 90 words.';
+const TOOL_PROMPT_DESCRIPTION = 'A photorealistic description of the picture for the image model, in natural sentences. For each person, in this order: explicit adult age, face and expression, eyes and makeup, skin, hair, clothing from top to bottom including legwear and state of dress, then pose and hands (describe them, do not only name them). Then the setting, the lighting and the camera framing. Describe only what a camera would see, name what is there rather than what isn\'t, and match this moment of the story. No dialogue, at most 300 words.';
 
 // Replies whose tags were removed and that must be drawn again once rendered.
 const rerenderAfterTags = new WeakSet();
