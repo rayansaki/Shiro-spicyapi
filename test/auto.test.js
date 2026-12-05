@@ -288,3 +288,8 @@ test('corrupt stored data counts as nothing spent', () => {
     store.add(0.01);
     assert.equal(store.spentToday(), 0.01);
 });
+
+test('a reply with a background picture attached still counts as a reply', () => {
+    const withPicture = { ...ai('reasoning only'), extra: { media: [{ url: 'x.png' }], spicyapi_picture: { taskId: 't' } } };
+    assert.equal(countReplies([ai('greeting'), user('hi'), withPicture, ai('next reply')]), 3);
+});

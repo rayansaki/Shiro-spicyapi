@@ -71,6 +71,10 @@ const DEFAULT_SETTINGS = Object.freeze({
     // "Include Persona?": the AI says who is in each picture, and the persona avatar goes along as
     // Image 2 when the user is in it. Off means the original behaviour, unchanged.
     includePersona: false,
+    // "Make pictures in the background": the tool returns at once, no tool-call box is saved, the
+    // model writes its next reply straight away, and the picture is added under the reasoning-only
+    // message that asked for it. Off means the original behaviour, unchanged.
+    backgroundPictures: false,
     reviewPrompts: true,
     visibleToAi: false,
     confirmAbove: 0.1,
@@ -649,6 +653,10 @@ function startProgress(title, onStop) {
  * @param {boolean} [job.edit] Always open the prompt editor
  * @param {boolean} [job.quiet] Save the result but do not post it to the chat
  * @param {number} [job.appendTo] Message id to attach the result to instead of posting a new message
+ * @param {object} [job.attachTo] Message (the object itself) to attach the picture to; used by
+ *   background pictures, since message ids can shift while the picture is made
+ * @param {boolean} [job.background] A background picture: a new message waits until no reply is
+ *   being written
  * @param {boolean} [job.waitForIdle] Wait until SillyTavern is not generating before posting
  * @param {boolean} [job.auto] An automatic picture: no editor, and the daily cap and the
  *   ask-or-skip choice apply
@@ -798,6 +806,8 @@ async function generate(job) {
             model,
             quiet: Boolean(job.quiet),
             appendTo: job.appendTo,
+            attachTo: job.attachTo,
+            background: Boolean(job.background),
             waitForIdle: Boolean(job.waitForIdle),
             chatIdAtStart,
         });
@@ -835,7 +845,7 @@ function recordSpend(task) {
  * Downloads every output file of a finished task, saves it in SillyTavern and attaches it to the
  * chat. Returns the local path of the first file.
  */
-async function deliver(task, { prompt, model, quiet, appendTo, waitForIdle = false, chatIdAtStart }) {
+async function deliver(task, { prompt, model, quiet, appendTo, attachTo, background = false, waitForIdle = false, chatIdAtStart }) {
     const api = client();
     const context = ctx();
     const assets = outputAssets(task).filter(asset => asset.url && !asset.unavailable);
@@ -876,13 +886,32 @@ async function deliver(task, { prompt, model, quiet, appendTo, waitForIdle = fal
     }));
     const note = { model: model.model, taskId: task.taskId, cost: task.cost };
 
+    const attachIndex = attachTo ? ctx().chat?.indexOf(attachTo) ?? -1 : -1;
     if (Number.isInteger(appendTo) && ctx().chat?.[appendTo]) {
         await appendToMessage(appendTo, attachments, note);
+    } else if (attachIndex >= 0 && !attachingWouldShowAi()) {
+        // Background picture: under the reasoning-only message that asked for it. The prompt is
+        // the picture's caption (shown on hover), never sent to the model.
+        await appendToMessage(attachIndex, attachments, note, { ownMessage: false });
     } else {
+        // A new message must not be pushed under a reply that is still being written.
+        if (background) await untilNotGenerating();
         await postMessage(prompt, attachments, note);
     }
     toastr.success(`Done. ${task.settled ? 'Charged' : 'Held'} ${formatUsd(task.cost)}.`, 'SpicyAPI', { timeOut: 5000 });
     return saved[0].path;
+}
+
+/**
+ * True when a picture attached to a normal message would be sent to the model although "Let the AI
+ * see generated pictures and videos" is off: SillyTavern sends attached media of visible messages
+ * while its "Send inline media" setting is on. Background pictures then get their own hidden
+ * message instead.
+ */
+function attachingWouldShowAi() {
+    if (settings().visibleToAi) return false;
+    const cc = ctx().chatCompletionSettings;
+    return Boolean(cc?.media_inlining ?? cc?.image_inlining);
 }
 
 function isGenerating() {
@@ -926,7 +955,12 @@ async function postMessage(prompt, attachments, note) {
     setTimeout(() => context.scrollOnMediaLoad?.(), 100);
 }
 
-async function appendToMessage(messageId, attachments, note) {
+/**
+ * @param {{ownMessage?: boolean}} [options] `ownMessage: false` for a reply the picture is added to:
+ *   the note is then kept under `spicyapi_picture`, because `spicyapi` marks this extension's own
+ *   messages, which the cooldown does not count as replies.
+ */
+async function appendToMessage(messageId, attachments, note, { ownMessage = true } = {}) {
     const context = ctx();
     const message = context.chat[messageId];
     message.extra = message.extra && typeof message.extra === 'object' ? message.extra : {};
@@ -937,7 +971,8 @@ async function appendToMessage(messageId, attachments, note) {
     message.extra.inline_image = !(message.extra.media.length && !message.extra.inline_image);
     message.extra.media.push(...attachments);
     message.extra.media_index = message.extra.media.length - 1;
-    message.extra.spicyapi = note;
+    if (ownMessage) message.extra.spicyapi = note;
+    else message.extra.spicyapi_picture = note;
     const element = $(`#chat .mes[mesid="${messageId}"]`);
     if (element.length) context.appendMediaToMessage(message, element);
     await context.saveChat();
@@ -1009,11 +1044,13 @@ function chatAutoState() {
 
 /**
  * Makes a picture the AI asked for. Never throws.
- * @param {{prompt: string, source: 'tool'|'tag', frame?: string}} request `frame`: who is in the
- *   picture, from the tool call while "Include Persona?" is ticked
- * @returns {Promise<{shown: boolean, reason?: string}>}
+ * @param {{prompt: string, source: 'tool'|'tag', frame?: string, attachTo?: object, background?: boolean}} request
+ *   `frame`: who is in the picture, from the tool call while "Include Persona?" is ticked.
+ *   `background`: return as soon as the picture has started (`started: true`), with `done`
+ *   settling when it is finished; `attachTo` is the message it is added to.
+ * @returns {Promise<{shown: boolean, started?: boolean, done?: Promise<any>, reason?: string}>}
  */
-async function runAutoPicture({ prompt, source, frame }) {
+async function runAutoPicture({ prompt, source, frame, attachTo, background = false }) {
     const s = settings();
     if (!autoEnabled(source)) return { shown: false, reason: 'automatic pictures are turned off' };
     if (!s.apiKey) {
@@ -1046,12 +1083,20 @@ async function runAutoPicture({ prompt, source, frame }) {
         context.saveMetadataDebounced?.();
     }
 
+    const work = makeAutoPicture({ prompt, source, frame, attachTo, background });
+    if (background) return { shown: false, started: true, done: work };
+    return await work;
+}
+
+async function makeAutoPicture({ prompt, source, frame, attachTo, background }) {
     const autoHold = { amount: 0 };
     try {
         const path = await generate({
             kind: 'image',
             prompt,
             frame,
+            attachTo,
+            background,
             auto: true,
             autoHold,
             // The tool runs inside SillyTavern's generation and posts at once, as its own
@@ -1085,6 +1130,7 @@ function cleanToolPrompt(value) {
 async function toolAction(args) {
     const prompt = cleanToolPrompt(args?.prompt);
     const frame = settings().includePersona ? normalizeFrame(args?.in_frame) ?? FRAMES.CHARACTER : undefined;
+    if (backgroundToolActive) return backgroundToolAction(prompt, frame);
     const outcome = prompt
         ? await runAutoPicture({ prompt, source: 'tool', frame })
         : { shown: false, reason: 'the description was empty' };
@@ -1092,6 +1138,71 @@ async function toolAction(args) {
         return `Done: the picture is now shown to the user in the chat. Continue the story; do not describe the picture again and do not call ${TOOL_NAME} again in this reply.`;
     }
     return `No picture was shown because ${outcome.reason}. Continue the story without it and do not call ${TOOL_NAME} again in this reply.`;
+}
+
+// -- "Make pictures in the background" ------------------------------------------------------
+
+const FOLLOW_UP_PROMPT_KEY = 'spicyapi_background_picture';
+const FOLLOW_UP_NOTE = '[A picture of this moment is being made and will appear above your reply. Continue the story from here; do not describe the picture or mention it.]';
+
+// Whether the tool was registered as a stealth tool (decided at registration, like its fields).
+let backgroundToolActive = false;
+// True while the extension's own follow-up reply is generated: the tool is not offered then.
+let followUpRunning = false;
+
+/**
+ * The tool is a stealth tool here, so SillyTavern saves no tool-call box and stops after this
+ * returns. The picture starts in the background, and the model is asked for its next reply at once.
+ */
+async function backgroundToolAction(prompt, frame) {
+    const context = ctx();
+    const chatId = context.getCurrentChatId?.();
+    // The reasoning-only message that asked for the picture. SillyTavern keeps it (it has
+    // reasoning) and finalises it before running the tool; an empty one without reasoning is
+    // deleted, and then the picture gets its own message.
+    const last = context.chat?.at(-1);
+    const attachTo = last && !last.is_user && !last.is_system && !last.extra?.tool_invocations ? last : undefined;
+    const lastAtCall = last;
+    let started = false;
+    try {
+        const outcome = prompt
+            ? await runAutoPicture({ prompt, source: 'tool', frame, attachTo, background: true })
+            : { shown: false, reason: 'the description was empty' };
+        started = Boolean(outcome.started);
+        outcome.done?.catch(error => console.warn(LOG_PREFIX, 'Background picture failed.', error));
+    } catch (error) {
+        console.warn(LOG_PREFIX, 'Background picture could not start.', error);
+    }
+    void runFollowUp({ chatId, lastAtCall, note: started });
+    return started ? 'The picture is being made.' : 'No picture.';
+}
+
+/** Asks the model for its next reply once SillyTavern has finished the stealth tool call. */
+async function runFollowUp({ chatId, lastAtCall, note }) {
+    const context = ctx();
+    try {
+        // SillyTavern unblocks generation just after the tool returns.
+        await new Promise(resolve => setTimeout(resolve, 50));
+        await untilNotGenerating();
+        if (!chatId || context.getCurrentChatId?.() !== chatId) return;
+        // Something else happened meanwhile (the user wrote, or a reply was made): leave it.
+        if (context.chat?.at(-1) !== lastAtCall) return;
+        followUpRunning = true;
+        if (note) context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, FOLLOW_UP_NOTE, 1, 0, false, 0);
+        // `depth: 1` continues the way SillyTavern does after a tool call: the text box is not
+        // sent as a user message.
+        await context.generate('normal', { depth: 1 });
+    } catch (error) {
+        console.warn(LOG_PREFIX, 'The reply after the picture could not be started.', error);
+        toastr.warning('The picture is being made, but the next reply could not be started. Press Send with an empty box to continue.', 'SpicyAPI', { timeOut: 10000 });
+    } finally {
+        followUpRunning = false;
+        try {
+            context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, '', 1, 0, false, 0);
+        } catch {
+            // Nothing to clear.
+        }
+    }
 }
 
 /**
@@ -1113,6 +1224,7 @@ function registerPictureTool() {
             // Not registered yet.
         }
     }
+    backgroundToolActive = Boolean(settings().backgroundPictures);
     const parameters = settings().includePersona
         ? {
             type: 'object',
@@ -1136,7 +1248,8 @@ function registerPictureTool() {
         parameters,
         action: toolAction,
         formatMessage: () => 'The AI asked SpicyAPI for a picture.',
-        shouldRegister: () => autoEnabled('tool') && Boolean(settings().apiKey),
+        shouldRegister: () => autoEnabled('tool') && Boolean(settings().apiKey) && !followUpRunning,
+        stealth: backgroundToolActive,
     });
 }
 
@@ -1236,6 +1349,11 @@ async function renderSettings() {
     $('#spicyapi_use_avatar').prop('checked', s.useAvatar).on('change', function () {
         settings().useAvatar = $(this).prop('checked');
         save();
+    });
+    $('#spicyapi_background').prop('checked', s.backgroundPictures).on('change', function () {
+        settings().backgroundPictures = $(this).prop('checked');
+        save();
+        registerPictureTool();
     });
     $('#spicyapi_include_persona').prop('checked', s.includePersona).on('change', function () {
         settings().includePersona = $(this).prop('checked');

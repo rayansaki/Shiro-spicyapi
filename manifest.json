@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "SpicyAPI",
-    "version": "0.2.0-shiro.3",
+    "version": "0.2.0-shiro.4",
     "homePage": "https://github.com/rayansaki/Shiro-spicyapi",
     "auto_update": true,
     "minimum_client_version": "1.19.0"
