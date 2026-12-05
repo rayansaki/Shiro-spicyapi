@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import {
     acceptsReference,
     automaticModel,
+    avatarFieldCapacity,
     buildInput,
     describeStartingPrice,
     fitsKind,
@@ -131,4 +132,53 @@ test('an edit model uses the reference as the picture it edits', () => {
 test('missing required input is explained', () => {
     assert.throws(() => buildInput(seedanceT2v, { prompt: '' }), /prompt is empty/);
     assert.throws(() => buildInput(seedanceT2v, { prompt: 'waves', image: 'data:image/png;base64,AAAA' }), /does not take a picture/);
+});
+
+// -- "Include Persona?": a second reference picture ------------------------------------------
+
+const seedreamEdit = {
+    model: 'bytedance/seedream-5.5/edit',
+    modality: 'image',
+    tasks: ['image-to-image'],
+    inputSchema: {
+        type: 'object',
+        required: ['prompt', 'image_urls'],
+        properties: {
+            prompt: { type: 'string', maxLength: 5000 },
+            image_urls: { type: 'array', maxItems: 10, minItems: 1, items: { type: 'string', format: 'uri' } },
+        },
+    },
+};
+
+test('the persona avatar follows the character avatar as Image 2', () => {
+    const input = buildInput(seedreamEdit, {
+        prompt: 'the woman from Image 1 and the man from Image 2',
+        reference: 'data:image/png;base64,CHAR',
+        extraReferences: ['data:image/png;base64,USER'],
+    });
+    assert.deepEqual(input.image_urls, ['data:image/png;base64,CHAR', 'data:image/png;base64,USER']);
+    assert.equal(avatarFieldCapacity(seedreamEdit), 10);
+});
+
+test('without a persona picture the input is exactly as before', () => {
+    const before = buildInput(seedreamEdit, { prompt: 'a portrait', reference: 'data:image/png;base64,CHAR' });
+    assert.deepEqual(before.image_urls, ['data:image/png;base64,CHAR']);
+    const empty = buildInput(seedreamEdit, { prompt: 'a portrait', reference: 'data:image/png;base64,CHAR', extraReferences: [] });
+    assert.deepEqual(empty, before);
+});
+
+test('a second picture is never sent where it does not fit', () => {
+    const one = structuredClone(seedreamEdit);
+    one.inputSchema.properties.image_urls.maxItems = 1;
+    const input = buildInput(one, { prompt: 'x', reference: 'data:image/png;base64,CHAR', extraReferences: ['data:image/png;base64,USER'] });
+    assert.deepEqual(input.image_urls, ['data:image/png;base64,CHAR']);
+    assert.equal(avatarFieldCapacity(one), 1);
+    assert.equal(avatarFieldCapacity(zImage), 0, 'a text-to-image model takes no avatar');
+    // A model whose avatar field holds a single picture keeps it a single picture.
+    const singleField = structuredClone(seedreamEdit);
+    singleField.inputSchema.required = ['prompt', 'image_url'];
+    singleField.inputSchema.properties = { prompt: { type: 'string' }, image_url: { type: 'string', format: 'uri' } };
+    const single = buildInput(singleField, { prompt: 'x', reference: 'data:image/png;base64,CHAR', extraReferences: ['data:image/png;base64,USER'] });
+    assert.equal(single.image_url, 'data:image/png;base64,CHAR');
+    assert.equal(avatarFieldCapacity(singleField), 1);
 });

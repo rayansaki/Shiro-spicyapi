@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-shiro.3 (Rayan's fork)
+
+- New setting **Include Persona?** (off by default; off keeps the previous behaviour exactly). When ticked, the AI says who is in each picture: the character, the character and the user, or the user's point of view. When the user is in it, the persona avatar is sent as Image 2 next to the character avatar (Image 1), and the prompt refers to each person by image rather than by name. Pictures started by hand get an "IN FRAME:" line at the top of the prompt, which can be changed before generating. Needs a picture model that takes several pictures, such as Seedream 5.5 · Image Editing; otherwise the picture is made from the character avatar only, with a notice.
+
 ## 0.2.0-shiro.2 (Rayan's fork)
 
 - The cooldown for automatic pictures counts hidden replies too, so hiding messages (for example MemoryBooks' auto-hide) no longer blocks pictures long after the cooldown or lets them through too soon. Fixes spicyapi-ai/sillytavern-spicyapi#1.

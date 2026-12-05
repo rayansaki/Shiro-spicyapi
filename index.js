@@ -26,6 +26,7 @@ import {
     KINDS,
     acceptsReference,
     automaticModel,
+    avatarFieldCapacity,
     buildInput,
     describeStartingPrice,
     fitsKind,
@@ -50,6 +51,7 @@ import {
     stripPictureTags,
     tagInstruction,
 } from './src/auto.js';
+import { FRAMES, FRAME_VALUES, normalizeFrame, readFrameLine, withFrameLine } from './src/persona.js';
 
 const MODULE = 'spicyapi';
 const LOG_PREFIX = '[SpicyAPI]';
@@ -66,6 +68,9 @@ const DEFAULT_SETTINGS = Object.freeze({
     chatModel: '',
     modelOptions: {},
     useAvatar: false,
+    // "Include Persona?": the AI says who is in each picture, and the persona avatar goes along as
+    // Image 2 when the user is in it. Off means the original behaviour, unchanged.
+    includePersona: false,
     reviewPrompts: true,
     visibleToAi: false,
     confirmAbove: 0.1,
@@ -99,6 +104,13 @@ const WRITE_INSTRUCTIONS = {
     t2v: 'Pause the story; do not continue it. Write one prompt for a text-to-video generator that shows the next few seconds of this scene. Describe who is in the frame and how they look (from the character descriptions, not by name), what they do, the camera movement, the setting, the lighting and the sound. Keep it under 90 words. Reply with the prompt only.',
     i2v: 'Pause the story; do not continue it. A picture from this scene is about to be turned into a short video clip. Write one prompt for an image-to-video generator that describes only what happens in the clip: the movement, the expressions, the camera movement and the ambient sound, matching the current moment of the story. Do not describe the picture itself. Keep it under 60 words. Reply with the prompt only.',
 };
+
+// "Include Persona?" versions. Shared rules for the tool's prompt and for pictures started by hand.
+const PERSONA_PROMPT_RULES = 'Refer to them only by image, for example "the woman from Image 1" and "the man from Image 2", never by name, and write "keep her face from Image 1" instead of describing a face that has a photo. For each person, in this order: explicit adult age, expression and makeup, hair as it is now, clothing from top to bottom including legwear and state of dress, then pose and hands (describe them, do not only name them). Describe anyone without a photo in full, face included. With user_pov, describe only the user\'s visible hands or body, from their eye level. Then the setting, the lighting and the camera framing. Describe only what a camera would see, name what is there rather than what isn\'t, and match this moment of the story. No dialogue, at most 300 words.';
+
+// Used instead of WRITE_INSTRUCTIONS.image while "Include Persona?" is ticked. The first line says
+// who is in the picture; the extension reads it and removes it before the prompt is sent.
+const WRITE_INSTRUCTION_IMAGE_PERSONA = 'Pause the story; do not continue it. First decide who is in a picture of the current moment, and write it alone on the first line as one of: "IN FRAME: character", "IN FRAME: character and user" or "IN FRAME: user pov" ({{user}}\'s face not visible). Then write one prompt for an image generator that shows this moment as a single photorealistic picture, in natural sentences. Image 1 is a photo of {{char}}; with "character and user", Image 2 is a photo of {{user}}. ' + PERSONA_PROMPT_RULES.replace('With user_pov,', 'With "user pov",') + ' Reply with the IN FRAME line and the prompt only.';
 
 const KIND_NOUN = { image: 'picture', t2v: 'video', i2v: 'video' };
 const SETTING_KEY_BY_KIND = { image: 'imageModel', t2v: 't2vModel', i2v: 'i2vModel', chat: 'chatModel' };
@@ -317,6 +329,56 @@ function currentAvatarUrl() {
     return `/characters/${encodeURIComponent(avatar)}`;
 }
 
+/**
+ * The current persona's avatar URL, or null without one. SillyTavern's context has no persona
+ * avatar, so it is read from SillyTavern's own personas module (the same instance the page uses).
+ */
+async function personaAvatarUrl() {
+    try {
+        const personas = await import('/scripts/personas.js');
+        const file = personas?.user_avatar;
+        if (!file || typeof file !== 'string') return null;
+        return `/User%20Avatars/${encodeURIComponent(file)}`;
+    } catch (error) {
+        console.warn(LOG_PREFIX, 'Could not read the persona avatar.', error);
+        return null;
+    }
+}
+
+/**
+ * "Include Persona?": who is in the picture and, when the user is, their avatar as Image 2.
+ * Reads and removes an "IN FRAME:" line from the prompt; without one, the AI's tool answer
+ * decides, and without that, the character alone.
+ * @returns {Promise<{prompt: string, extraReferences: string[]}>}
+ */
+async function personaPictures({ model, prompt, frame, reference }) {
+    const framed = readFrameLine(prompt);
+    const who = framed.frame ?? normalizeFrame(frame) ?? FRAMES.CHARACTER;
+    const result = { prompt: framed.prompt, extraReferences: [] };
+    if (who !== FRAMES.BOTH) return result;
+    let reason = '';
+    if (!reference) {
+        reason = 'this picture model takes no reference pictures, or the character has no avatar';
+    } else if (avatarFieldCapacity(model) < 2) {
+        reason = 'this picture model takes only one reference picture (pick one that takes several, such as Seedream 5.5 · Image Editing)';
+    } else {
+        const url = await personaAvatarUrl();
+        if (!url) {
+            reason = 'your persona has no avatar';
+        } else {
+            try {
+                result.extraReferences.push(await pictureForApi(url));
+            } catch (error) {
+                reason = `your persona avatar could not be read (${error?.message || error})`;
+            }
+        }
+    }
+    if (reason) {
+        toastr.info(`Persona not included in this picture: ${reason}. It is made from the character avatar only.`, 'SpicyAPI', { timeOut: 8000, escapeHtml: true });
+    }
+    return result;
+}
+
 function folderName() {
     const context = ctx();
     if (context.groupId) {
@@ -370,7 +432,8 @@ async function writePrompt(kind) {
     if (context.onlineStatus === 'no_connection') {
         throw new Error('No chat model is connected, so the prompt cannot be written for you. Connect one, or type a prompt.');
     }
-    const instruction = context.substituteParams(`[${WRITE_INSTRUCTIONS[kind]}]`);
+    const persona = kind === 'image' && settings().includePersona;
+    const instruction = context.substituteParams(`[${persona ? WRITE_INSTRUCTION_IMAGE_PERSONA : WRITE_INSTRUCTIONS[kind]}]`);
     let text;
     try {
         // Leave room for reasoning models: their thinking counts against the response length.
@@ -379,6 +442,15 @@ async function writePrompt(kind) {
         text = await context.generateQuietPrompt({ quietPrompt: instruction, skipWIAN: false, removeReasoning: true, responseLength });
     } catch (error) {
         throw new Error(`The connected chat model could not write the prompt (${error?.message || error}). Type a prompt instead, or check the chat connection.`);
+    }
+    if (persona) {
+        // Keep the "IN FRAME:" line on its own line, so it can be read and changed in the editor.
+        const framed = readFrameLine(String(text ?? '').replace(/^\s*```[a-z]*\s*/i, ''));
+        const body = cleanWrittenPrompt(framed.prompt);
+        if (!body) {
+            throw new Error('The chat API returned no prompt. Check that a chat model is connected and selected in API Connections (and that its response length is not too low), or type a prompt.');
+        }
+        return withFrameLine(framed.frame ?? FRAMES.CHARACTER, body);
     }
     const prompt = cleanWrittenPrompt(text);
     if (!prompt) {
@@ -573,6 +645,7 @@ function startProgress(title, onStop) {
  * @param {string} [job.modelId] Model id from a command argument
  * @param {string} [job.imageUrl] Picture to animate (i2v)
  * @param {boolean} [job.useAvatar] Overrides the avatar setting (image)
+ * @param {string} [job.frame] "Include Persona?": who is in the picture, from the AI's tool call
  * @param {boolean} [job.edit] Always open the prompt editor
  * @param {boolean} [job.quiet] Save the result but do not post it to the chat
  * @param {number} [job.appendTo] Message id to attach the result to instead of posting a new message
@@ -639,8 +712,17 @@ async function generate(job) {
         }
     }
 
+    // "Include Persona?": who is in the picture, and the persona avatar as Image 2.
+    let extraReferences = [];
+    if (kind === 'image' && s.includePersona) {
+        const persona = await personaPictures({ model, prompt, frame: job.frame, reference });
+        prompt = persona.prompt;
+        extraReferences = persona.extraReferences;
+        if (!prompt) throw new Error('The prompt is empty.');
+    }
+
     // 2. The exact quote, the limit and, when needed, a confirmation.
-    let input = buildInput(model, { prompt, image, reference, options });
+    let input = buildInput(model, { prompt, image, reference, extraReferences, options });
     let quote = await api.quote(model.model, input);
     enforceLimit(quote);
     const alreadyShown = shownWorst !== null && worstCase(quote) <= shownWorst;
@@ -902,6 +984,10 @@ const TOOL_DESCRIPTION = [
     'Do not call it on every reply. After it returns, continue the story as usual.',
 ].join(' ');
 
+// "Include Persona?" versions of the tool's fields.
+const TOOL_FRAME_DESCRIPTION = 'Who is in the picture. character: the character without the user. character_and_user: the user is visible too, face included; their photo is sent as Image 2. user_pov: seen through the user\'s eyes; at most the user\'s hands or body are visible, never their face.';
+const TOOL_PROMPT_DESCRIPTION_PERSONA = 'A description of a photorealistic picture for the image model, in natural sentences. Image 1 is a photo of the character; with character_and_user, Image 2 is a photo of the user. ' + PERSONA_PROMPT_RULES;
+
 const TOOL_PROMPT_DESCRIPTION = 'A description of a photorealistic picture for the image model, in natural sentences. For each person, in this order: explicit adult age, face and expression, eyes and makeup, skin, hair, clothing from top to bottom including legwear and state of dress, then pose and hands (describe them, do not only name them). Then the setting, the lighting and the camera framing. Describe only what a camera would see, name what is there rather than what isn\'t, and match this moment of the story. No dialogue, at most 300 words.';
 
 // Replies whose tags were removed and that must be drawn again once rendered.
@@ -923,10 +1009,11 @@ function chatAutoState() {
 
 /**
  * Makes a picture the AI asked for. Never throws.
- * @param {{prompt: string, source: 'tool'|'tag'}} request
+ * @param {{prompt: string, source: 'tool'|'tag', frame?: string}} request `frame`: who is in the
+ *   picture, from the tool call while "Include Persona?" is ticked
  * @returns {Promise<{shown: boolean, reason?: string}>}
  */
-async function runAutoPicture({ prompt, source }) {
+async function runAutoPicture({ prompt, source, frame }) {
     const s = settings();
     if (!autoEnabled(source)) return { shown: false, reason: 'automatic pictures are turned off' };
     if (!s.apiKey) {
@@ -964,6 +1051,7 @@ async function runAutoPicture({ prompt, source }) {
         const path = await generate({
             kind: 'image',
             prompt,
+            frame,
             auto: true,
             autoHold,
             // The tool runs inside SillyTavern's generation and posts at once, as its own
@@ -996,8 +1084,9 @@ function cleanToolPrompt(value) {
 
 async function toolAction(args) {
     const prompt = cleanToolPrompt(args?.prompt);
+    const frame = settings().includePersona ? normalizeFrame(args?.in_frame) ?? FRAMES.CHARACTER : undefined;
     const outcome = prompt
-        ? await runAutoPicture({ prompt, source: 'tool' })
+        ? await runAutoPicture({ prompt, source: 'tool', frame })
         : { shown: false, reason: 'the description was empty' };
     if (outcome.shown) {
         return `Done: the picture is now shown to the user in the chat. Continue the story; do not describe the picture again and do not call ${TOOL_NAME} again in this reply.`;
@@ -1016,17 +1105,35 @@ function registerPictureTool() {
         console.warn(LOG_PREFIX, 'This SillyTavern version has no function tools; the AI can use the reply tag instead.');
         return;
     }
-    context.registerFunctionTool({
-        name: TOOL_NAME,
-        displayName: 'SpicyAPI picture',
-        description: TOOL_DESCRIPTION,
-        parameters: {
+    // Ticking "Include Persona?" changes the tool's fields, so it is registered again.
+    if (typeof context.unregisterFunctionTool === 'function') {
+        try {
+            context.unregisterFunctionTool(TOOL_NAME);
+        } catch {
+            // Not registered yet.
+        }
+    }
+    const parameters = settings().includePersona
+        ? {
+            type: 'object',
+            properties: {
+                in_frame: { type: 'string', enum: [...FRAME_VALUES], description: TOOL_FRAME_DESCRIPTION },
+                prompt: { type: 'string', description: TOOL_PROMPT_DESCRIPTION_PERSONA },
+            },
+            required: ['in_frame', 'prompt'],
+        }
+        : {
             type: 'object',
             properties: {
                 prompt: { type: 'string', description: TOOL_PROMPT_DESCRIPTION },
             },
             required: ['prompt'],
-        },
+        };
+    context.registerFunctionTool({
+        name: TOOL_NAME,
+        displayName: 'SpicyAPI picture',
+        description: TOOL_DESCRIPTION,
+        parameters,
         action: toolAction,
         formatMessage: () => 'The AI asked SpicyAPI for a picture.',
         shouldRegister: () => autoEnabled('tool') && Boolean(settings().apiKey),
@@ -1129,6 +1236,11 @@ async function renderSettings() {
     $('#spicyapi_use_avatar').prop('checked', s.useAvatar).on('change', function () {
         settings().useAvatar = $(this).prop('checked');
         save();
+    });
+    $('#spicyapi_include_persona').prop('checked', s.includePersona).on('change', function () {
+        settings().includePersona = $(this).prop('checked');
+        save();
+        registerPictureTool();
     });
     $('#spicyapi_review').prop('checked', s.reviewPrompts).on('change', function () {
         settings().reviewPrompts = $(this).prop('checked');

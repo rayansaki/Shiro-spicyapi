@@ -320,11 +320,13 @@ export function validOptionValue(field, value) {
 /**
  * Builds the `input` object for a task.
  * @param {any} model Catalogue entry with its inputSchema
- * @param {{prompt?: string, image?: string, reference?: string, options?: Record<string, any>}} parts
+ * @param {{prompt?: string, image?: string, reference?: string, extraReferences?: string[], options?: Record<string, any>}} parts
  *   `image` is the picture the model works on (opening frame or edit source); `reference` is an
  *   optional reference picture (the character avatar), used only when the model has a place for it.
+ *   `extraReferences` (the persona avatar) follow the reference as Image 2 and so on, only when the
+ *   reference goes into a field that takes several pictures, and never beyond what it allows.
  */
-export function buildInput(model, { prompt = '', image, reference, options = {} } = {}) {
+export function buildInput(model, { prompt = '', image, reference, extraReferences = [], options = {} } = {}) {
     const properties = propertiesOf(model);
     const required = requiredOf(model);
     const input = {};
@@ -351,11 +353,11 @@ export function buildInput(model, { prompt = '', image, reference, options = {} 
         input[primary.name] = primary.array ? [image] : image;
     } else if (requiresImage(model) && reference && primary) {
         // An edit model needs a picture to work on; the reference is the only one there is.
-        input[primary.name] = primary.array ? [reference] : reference;
+        input[primary.name] = primary.array ? withExtras(model, primary.name, reference, extraReferences) : reference;
     } else if (reference) {
         const slot = referenceImageField(model);
         if (slot && !(slot.name in input)) {
-            input[slot.name] = slot.array ? [reference] : reference;
+            input[slot.name] = slot.array ? withExtras(model, slot.name, reference, extraReferences) : reference;
         }
     }
 
@@ -371,6 +373,27 @@ export function buildInput(model, { prompt = '', image, reference, options = {} 
         throw new Error(`${name} also needs: ${missing.join(', ')}.`);
     }
     return input;
+}
+
+/** How many pictures a list field takes (its maxItems; 10 when the schema sets no limit). */
+function listCapacity(model, fieldName) {
+    const max = Number(propertiesOf(model)[fieldName]?.maxItems);
+    return Number.isFinite(max) && max > 0 ? Math.floor(max) : 10;
+}
+
+function withExtras(model, fieldName, reference, extras) {
+    const list = [reference, ...(Array.isArray(extras) ? extras.filter(Boolean) : [])];
+    return list.slice(0, listCapacity(model, fieldName));
+}
+
+/**
+ * How many pictures the model takes in the field the character avatar goes into: 0 when it takes
+ * none, 1 when there is room for the avatar only, more when Image 2 (the persona) fits as well.
+ */
+export function avatarFieldCapacity(model) {
+    const field = requiresImage(model) ? primaryImageField(model) : referenceImageField(model);
+    if (!field) return 0;
+    return field.array ? listCapacity(model, field.name) : 1;
 }
 
 /** True when the model has somewhere to put an optional reference picture. */
