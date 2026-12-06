@@ -15,6 +15,12 @@
     line-height: 1.35;
 }
 
+.spicyapi-settings .spicyapi-recommended {
+    opacity: 0.7;
+    text-decoration: underline dotted;
+    cursor: help;
+}
+
 .spicyapi-settings .spicyapi-balance {
     opacity: 0.9;
 }

@@ -83,8 +83,9 @@ const DEFAULT_SETTINGS = Object.freeze({
     includePersona: false,
     // "Make pictures in the background": the tool returns at once, no tool-call box is saved, the
     // model writes its next reply straight away, and the picture is added under the reasoning-only
-    // message that asked for it. Off means the original behaviour, unchanged.
-    backgroundPictures: false,
+    // message that asked for it. On by default (recommended); off means the original behaviour,
+    // kept as a fallback in case a SillyTavern update breaks background pictures.
+    backgroundPictures: true,
     reviewPrompts: true,
     visibleToAi: false,
     confirmAbove: 0.1,
@@ -624,11 +625,19 @@ async function gateAutoRun(model, quote, prompt, hold) {
 
 // -- Progress ----------------------------------------------------------------
 
-function startProgress(title, onStop) {
+/**
+ * Shows the progress popup.
+ * @param {string} title
+ * @param {() => void} onStop
+ * @param {{stoppable?: boolean}} [options] stoppable: false leaves out "Stop waiting" (background
+ *   pictures, where nothing waits for the picture)
+ */
+function startProgress(title, onStop, { stoppable = true } = {}) {
     const id = `spicyapi_progress_${Math.random().toString(36).slice(2)}`;
+    const stopLink = stoppable ? '<div><a href="javascript:void(0)" class="spicyapi-stop">Stop waiting</a></div>' : '';
     const toast = toastr.info(
         `<div id="${id}"><span class="spicyapi-progress-text">${escapeHtml(title)}</span>
-         <div><a href="javascript:void(0)" class="spicyapi-stop">Stop waiting</a></div></div>`,
+         ${stopLink}</div>`,
         'SpicyAPI',
         { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false, closeButton: false, escapeHtml: false },
     );
@@ -759,7 +768,11 @@ async function generate(job) {
     // can say which task keeps running.
     const abort = new AbortController();
     const label = model.displayName || model.model;
-    const progress = startProgress(`Starting ${label}...`, () => abort.abort(new SpicyApiError('stopped', { kind: 'aborted' })));
+    const progress = startProgress(
+        `Starting ${label}...`,
+        () => abort.abort(new SpicyApiError('stopped', { kind: 'aborted' })),
+        { stoppable: !job.background },
+    );
     const started = Date.now();
     let taskId = '';
     let delivering = false;

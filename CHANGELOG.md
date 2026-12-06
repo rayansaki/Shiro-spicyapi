@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-shiro.10 (Rayan's fork)
+
+- "Make pictures in the background" is on by default and marked "(Recommended)", with a hover note on when to untick it. The original flow stays available as a fallback in case a SillyTavern update breaks background pictures.
+- The progress popup for background pictures no longer shows "Stop waiting": nothing waits for the picture, so stopping would only lose it. The original flow, videos and pictures started by hand keep it.
+
 ## 0.2.0-shiro.9 (Rayan's fork)
 
 - Background pictures: a swipe or regenerate of the reply after a picture gets the same picture note and the same one-off notes from other extensions as the original reply (before, it got the cooldown note). The extension saves a small record in the chat's data (which message the reply follows, the note, the restored one-off notes), so this also works after a reload. Only the latest picture's reply is remembered; no new picture is made on a swipe.
