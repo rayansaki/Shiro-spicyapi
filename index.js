@@ -52,6 +52,7 @@ import {
     tagInstruction,
 } from './src/auto.js';
 import { FRAMES, FRAME_VALUES, normalizeFrame, readFrameLine, withFrameLine } from './src/persona.js';
+import { retryFrame, retryTarget } from './src/retry.js';
 
 const MODULE = 'spicyapi';
 const LOG_PREFIX = '[SpicyAPI]';
@@ -353,12 +354,12 @@ async function personaAvatarUrl() {
  * "Include Persona?": who is in the picture and, when the user is, their avatar as Image 2.
  * Reads and removes an "IN FRAME:" line from the prompt; without one, the AI's tool answer
  * decides, and without that, the character alone.
- * @returns {Promise<{prompt: string, extraReferences: string[]}>}
+ * @returns {Promise<{prompt: string, extraReferences: string[], frame: string}>}
  */
 async function personaPictures({ model, prompt, frame, reference }) {
     const framed = readFrameLine(prompt);
     const who = framed.frame ?? normalizeFrame(frame) ?? FRAMES.CHARACTER;
-    const result = { prompt: framed.prompt, extraReferences: [] };
+    const result = { prompt: framed.prompt, extraReferences: [], frame: who };
     if (who !== FRAMES.BOTH) return result;
     let reason = '';
     if (!reference) {
@@ -722,10 +723,12 @@ async function generate(job) {
 
     // "Include Persona?": who is in the picture, and the persona avatar as Image 2.
     let extraReferences = [];
+    let pictureFrame;
     if (kind === 'image' && s.includePersona) {
         const persona = await personaPictures({ model, prompt, frame: job.frame, reference });
         prompt = persona.prompt;
         extraReferences = persona.extraReferences;
+        pictureFrame = persona.frame;
         if (!prompt) throw new Error('The prompt is empty.');
     }
 
@@ -808,6 +811,7 @@ async function generate(job) {
             appendTo: job.appendTo,
             attachTo: job.attachTo,
             background: Boolean(job.background),
+            frame: pictureFrame,
             waitForIdle: Boolean(job.waitForIdle),
             chatIdAtStart,
         });
@@ -845,7 +849,7 @@ function recordSpend(task) {
  * Downloads every output file of a finished task, saves it in SillyTavern and attaches it to the
  * chat. Returns the local path of the first file.
  */
-async function deliver(task, { prompt, model, quiet, appendTo, attachTo, background = false, waitForIdle = false, chatIdAtStart }) {
+async function deliver(task, { prompt, model, quiet, appendTo, attachTo, background = false, frame, waitForIdle = false, chatIdAtStart }) {
     const api = client();
     const context = ctx();
     const assets = outputAssets(task).filter(asset => asset.url && !asset.unavailable);
@@ -883,19 +887,24 @@ async function deliver(task, { prompt, model, quiet, appendTo, attachTo, backgro
         type: file.type,
         title: prompt,
         source: 'generated',
+        // Marks the picture as this extension's (the picture arrows make new versions of it) and,
+        // with "Include Persona?", who was in it, so a new version keeps that.
+        spicyapi_task: task.taskId,
+        ...(frame ? { spicyapi_frame: frame } : {}),
     }));
     const note = { model: model.model, taskId: task.taskId, cost: task.cost };
 
     const attachIndex = attachTo ? ctx().chat?.indexOf(attachTo) ?? -1 : -1;
     if (Number.isInteger(appendTo) && ctx().chat?.[appendTo]) {
         await appendToMessage(appendTo, attachments, note);
-    } else if (attachIndex >= 0 && !attachingWouldShowAi()) {
-        // Background picture: under the reasoning-only message that asked for it. The prompt is
-        // the picture's caption (shown on hover), never sent to the model.
-        await appendToMessage(attachIndex, attachments, note, { ownMessage: false });
+    } else if (attachIndex >= 0 && !attachingWouldShowAi(attachTo)) {
+        // A background picture under the reasoning-only message that asked for it, or a new
+        // version of a picture (picture arrows). The prompt is the picture's caption (shown on
+        // hover), never sent to the model.
+        await appendToMessage(attachIndex, attachments, note);
     } else {
         // A new message must not be pushed under a reply that is still being written.
-        if (background) await untilNotGenerating();
+        if (background || attachTo) await untilNotGenerating();
         await postMessage(prompt, attachments, note);
     }
     toastr.success(`Done. ${task.settled ? 'Charged' : 'Held'} ${formatUsd(task.cost)}.`, 'SpicyAPI', { timeOut: 5000 });
@@ -908,8 +917,10 @@ async function deliver(task, { prompt, model, quiet, appendTo, attachTo, backgro
  * while its "Send inline media" setting is on. Background pictures then get their own hidden
  * message instead.
  */
-function attachingWouldShowAi() {
+function attachingWouldShowAi(message) {
     if (settings().visibleToAi) return false;
+    // Hidden messages (this extension's own picture messages) are never sent.
+    if (message?.is_system) return false;
     const cc = ctx().chatCompletionSettings;
     return Boolean(cc?.media_inlining ?? cc?.image_inlining);
 }
@@ -956,11 +967,12 @@ async function postMessage(prompt, attachments, note) {
 }
 
 /**
- * @param {{ownMessage?: boolean}} [options] `ownMessage: false` for a reply the picture is added to:
- *   the note is then kept under `spicyapi_picture`, because `spicyapi` marks this extension's own
- *   messages, which the cooldown does not count as replies.
+ * Adds pictures or videos to an existing message. The note goes under `spicyapi` only when the
+ * message is already this extension's own (a picture message); on any other message (a reply, or
+ * the user's) it goes under `spicyapi_picture`, because `spicyapi` marks this extension's own
+ * messages, which the cooldown does not count as replies.
  */
-async function appendToMessage(messageId, attachments, note, { ownMessage = true } = {}) {
+async function appendToMessage(messageId, attachments, note) {
     const context = ctx();
     const message = context.chat[messageId];
     message.extra = message.extra && typeof message.extra === 'object' ? message.extra : {};
@@ -971,7 +983,7 @@ async function appendToMessage(messageId, attachments, note, { ownMessage = true
     message.extra.inline_image = !(message.extra.media.length && !message.extra.inline_image);
     message.extra.media.push(...attachments);
     message.extra.media_index = message.extra.media.length - 1;
-    if (ownMessage) message.extra.spicyapi = note;
+    if (message.extra.spicyapi) message.extra.spicyapi = note;
     else message.extra.spicyapi_picture = note;
     const element = $(`#chat .mes[mesid="${messageId}"]`);
     if (element.length) context.appendMediaToMessage(message, element);
@@ -1742,6 +1754,59 @@ async function animateFromButton(button, url, messageId) {
     }
 }
 
+// -- Picture arrows --------------------------------------------------------------
+
+let overswipeNoticeShown = false;
+
+/**
+ * The right arrow on the newest SpicyAPI picture of a message opens the prompt editor, filled in
+ * with that picture's prompt, and adds the new picture to the same message as its newest version.
+ * Any other arrow press is left to SillyTavern. SillyTavern waits for this handler, then moves to
+ * the next picture, which is the new one; after a cancel it would roll over to the first, so the
+ * newest is shown again.
+ */
+async function onImageSwiped({ message, element, direction }) {
+    const target = retryTarget(message, direction);
+    if (!target) return;
+    const context = ctx();
+    if (context.powerUserSettings?.image_overswipe === 'generate') {
+        // SillyTavern's own image generation reacts to this press as well.
+        if (!overswipeNoticeShown) {
+            overswipeNoticeShown = true;
+            toastr.info('To make a new version of a SpicyAPI picture with the arrow, set User Settings > Image Swipe Behavior to "Roll over". Right now SillyTavern\'s own image generation answers the arrow.', 'SpicyAPI', { timeOut: 15000 });
+        }
+        return;
+    }
+    if (!settings().apiKey) {
+        toastr.warning('There is no SpicyAPI key in Extensions > SpicyAPI.', 'SpicyAPI');
+        return;
+    }
+    const media = message.extra.media;
+    const countBefore = media.length;
+    const pictureElement = element?.find?.('.mes_img, .mes_video');
+    pictureElement?.addClass?.('fa-fade');
+    const prompt = String(target.item.title || '').trim();
+    try {
+        await runFromUi({
+            kind: 'image',
+            prompt: settings().includePersona ? withFrameLine(retryFrame(target.item), prompt) : prompt,
+            edit: true,
+            attachTo: message,
+        });
+    } finally {
+        pictureElement?.removeClass?.('fa-fade');
+        if (media.length === countBefore && countBefore > 1) {
+            // Cancelled or failed: undo SillyTavern's roll-over to the first picture.
+            setTimeout(() => {
+                message.extra.media_index = countBefore - 1;
+                const element = $(`#chat .mes[mesid="${ctx().chat.indexOf(message)}"]`);
+                if (element.length) ctx().appendMediaToMessage(message, element);
+                ctx().saveChat();
+            }, 0);
+        }
+    }
+}
+
 function bindButtons() {
     $(document).on('click', '.spicyapi_animate_image', function (event) {
         event.preventDefault();
@@ -1986,6 +2051,7 @@ async function init() {
     $(document).on('input change', '#openai_function_calling, #custom_prompt_post_processing', () => setTimeout(renderToolStatus, 0));
     // Messages rendered before this extension loaded have no Animate button yet.
     context.eventSource.on(context.eventTypes.CHAT_CHANGED, () => setTimeout(injectAnimateButtons, 0));
+    if (context.eventTypes.IMAGE_SWIPED) context.eventSource.on(context.eventTypes.IMAGE_SWIPED, onImageSwiped);
     context.eventSource.on(context.eventTypes.APP_READY, () => {
         addWandMenu();
         injectAnimateButtons();

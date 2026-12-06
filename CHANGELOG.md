@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-shiro.5 (Rayan's fork)
+
+- **Picture arrows make new versions.** The right arrow on the newest SpicyAPI picture of a message opens the prompt editor, filled in with that picture's prompt, and adds the new picture to the same message as its newest version; the arrows then move between versions. Other pictures, videos and arrow presses behave as before. Needs User Settings > Image Swipe Behavior set to "Roll over" (otherwise SillyTavern's own image generation answers the arrow; a notice says so once). New versions count as pictures made by hand: no effect on the automatic cooldown or daily limit.
+- New pictures record their task and, with "Include Persona?", who was in them, so a new version keeps that. Older pictures: a prompt that mentions Image 2 is taken as including the user.
+- Fix: Animate on a picture added to a reply (background pictures) no longer marks that reply as this extension's own message, which would have stopped the cooldown counting it.
+
 ## 0.2.0-shiro.4 (Rayan's fork)
 
 - New setting **Make pictures in the background** (off by default; off keeps the previous behaviour exactly). When ticked, the picture tool is a stealth tool: no tool-call box is saved, the AI's next reply starts straight away (the tool is not offered for that reply), and the picture is added under the reasoning-only message that asked for it once it is ready, with the prompt as its caption. If that message is gone, or SillyTavern would send attached media to the model while "Let the AI see generated pictures and videos" is off, the picture gets its own hidden message after the reply instead. The AI is not told whether the picture worked.
