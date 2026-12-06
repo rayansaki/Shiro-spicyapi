@@ -1154,6 +1154,9 @@ async function toolAction(args) {
 
 // -- "Make pictures in the background" ------------------------------------------------------
 
+// The note goes in as role user (the last argument of setExtensionPrompt: 0 system, 1 user). A
+// system message in the middle of the chat is merged into Gemini's system instruction at the
+// front, which invalidates the whole prompt cache; a user message at the end only changes the end.
 const FOLLOW_UP_PROMPT_KEY = 'spicyapi_background_picture';
 const FOLLOW_UP_NOTE = '[A picture of this moment is being made and will appear above your reply. Continue the story from here; do not describe the picture or mention it.]';
 
@@ -1200,7 +1203,7 @@ async function runFollowUp({ chatId, lastAtCall, note }) {
         // Something else happened meanwhile (the user wrote, or a reply was made): leave it.
         if (context.chat?.at(-1) !== lastAtCall) return;
         followUpRunning = true;
-        if (note) context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, FOLLOW_UP_NOTE, 1, 0, false, 0);
+        if (note) context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, FOLLOW_UP_NOTE, 1, 0, false, 1);
         // `depth: 1` continues the way SillyTavern does after a tool call: the text box is not
         // sent as a user message.
         await context.generate('normal', { depth: 1 });
@@ -1210,7 +1213,7 @@ async function runFollowUp({ chatId, lastAtCall, note }) {
     } finally {
         followUpRunning = false;
         try {
-            context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, '', 1, 0, false, 0);
+            context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, '', 1, 0, false, 1);
         } catch {
             // Nothing to clear.
         }

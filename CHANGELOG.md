@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-shiro.6 (Rayan's fork)
+
+- Background pictures: the one-off note for the reply after a picture is sent as a user message instead of a system message. Gemini (through OpenRouter) merges system messages into the system instruction at the front of the prompt, so the note invalidated the whole prompt cache on that reply.
+
 ## 0.2.0-shiro.5 (Rayan's fork)
 
 - **Picture arrows make new versions.** The right arrow on the newest SpicyAPI picture of a message opens the prompt editor, filled in with that picture's prompt, and adds the new picture to the same message as its newest version; the arrows then move between versions. Other pictures, videos and arrow presses behave as before. Needs User Settings > Image Swipe Behavior set to "Roll over" (otherwise SillyTavern's own image generation answers the arrow; a notice says so once). New versions count as pictures made by hand: no effect on the automatic cooldown or daily limit.
