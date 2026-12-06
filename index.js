@@ -53,6 +53,7 @@ import {
 } from './src/auto.js';
 import { FRAMES, FRAME_VALUES, normalizeFrame, readFrameLine, withFrameLine } from './src/persona.js';
 import { retryFrame, retryTarget } from './src/retry.js';
+import { COOLDOWN_NOTE, followUpNote as buildFollowUpNote, promptsToRestore, snapshotPrompts } from './src/notes.js';
 
 const MODULE = 'spicyapi';
 const LOG_PREFIX = '[SpicyAPI]';
@@ -1161,11 +1162,10 @@ async function toolAction(args) {
 // message at the end only changes the end. The tool itself stays offered on every request: its
 // definition is part of the front of the prompt too, so offering it on some requests and not on
 // others would also invalidate the cache. The notes tell the AI when not to use it instead.
+// The texts are in src/notes.js: the follow-up note (with the picture prompt) for the reply right
+// after a background picture, and the cooldown note for later replies while a picture would be
+// refused.
 const TOOL_NOTE_KEY = 'spicyapi_tool_note';
-// The reply right after a background picture.
-const FOLLOW_UP_NOTE = '[A picture of this moment is being made and will appear above your reply. Do not call the picture tool again in this reply. Continue the story from here; do not describe the picture or mention it.]';
-// Later replies while the cooldown (or today's limit for automatic pictures) would refuse a picture.
-const COOLDOWN_NOTE = '[A picture was shown recently. Do not call the picture tool in this reply.]';
 
 // Whether the tool was registered as a stealth tool (decided at registration, like its fields).
 let backgroundToolActive = false;
@@ -1214,6 +1214,10 @@ async function backgroundToolAction(prompt, frame) {
     const last = context.chat?.at(-1);
     const attachTo = last && !last.is_user && !last.is_system && !last.extra?.tool_invocations ? last : undefined;
     const lastAtCall = last;
+    // Other extensions' notes in this request. One-off ones (Guided Generations' guided response,
+    // any /inject … ephemeral=true) are deleted when this request ends, so the reply after the
+    // picture gets them back.
+    const carried = snapshotPrompts(context.extensionPrompts, [TOOL_NOTE_KEY, INSTRUCTION_KEY]);
     let started = false;
     try {
         const outcome = prompt
@@ -1224,7 +1228,7 @@ async function backgroundToolAction(prompt, frame) {
     } catch (error) {
         console.warn(LOG_PREFIX, 'Background picture could not start.', error);
     }
-    void runFollowUp({ chatId, lastAtCall, note: started });
+    void runFollowUp({ chatId, lastAtCall, note: started, picturePrompt: prompt, frame, carried });
     return started ? 'The picture is being made.' : 'No picture.';
 }
 
@@ -1233,8 +1237,9 @@ async function backgroundToolAction(prompt, frame) {
  * calls the tool again instead of replying, the empty message is removed and the reply asked for
  * once more; a second time, it stops with a notice, so it can never loop.
  */
-async function runFollowUp({ chatId, lastAtCall, note }) {
+async function runFollowUp({ chatId, lastAtCall, note, picturePrompt = '', frame, carried = {} }) {
     const context = ctx();
+    const restored = [];
     try {
         // SillyTavern unblocks generation just after the tool returns.
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -1243,8 +1248,21 @@ async function runFollowUp({ chatId, lastAtCall, note }) {
         // Something else happened meanwhile (the user wrote, or a reply was made): leave it.
         if (context.chat?.at(-1) !== lastAtCall) return;
         followUpRunning = true;
-        // After a refused picture the usual cooldown note applies; after a started one, this one.
-        followUpNote = note ? FOLLOW_UP_NOTE : (autoPictureBlocked() ? COOLDOWN_NOTE : '');
+        // After a refused picture the usual cooldown note applies; after a started one, the
+        // follow-up note with the picture prompt.
+        followUpNote = note
+            ? buildFollowUpNote({
+                prompt: picturePrompt,
+                includePersona: Boolean(settings().includePersona),
+                frame,
+                charName: context.name2,
+                userName: context.name1,
+            })
+            : (autoPictureBlocked() ? COOLDOWN_NOTE : '');
+        for (const [key, entry] of promptsToRestore(carried, context.extensionPrompts)) {
+            context.setExtensionPrompt(key, entry.value, entry.position, entry.depth, entry.scan, entry.role, entry.filter);
+            restored.push([key, entry]);
+        }
         for (let attempt = 1; attempt <= 2; attempt++) {
             followUpRecalled = false;
             const before = context.chat?.at(-1);
@@ -1267,6 +1285,16 @@ async function runFollowUp({ chatId, lastAtCall, note }) {
         followUpNote = null;
         followUpRecalled = false;
         setToolNote('');
+        // Take the restored one-off notes away again, unless something set them anew meanwhile.
+        for (const [key, entry] of restored) {
+            try {
+                if (context.extensionPrompts?.[key]?.value === entry.value) {
+                    context.setExtensionPrompt(key, '', entry.position, entry.depth, entry.scan, entry.role, entry.filter);
+                }
+            } catch (error) {
+                console.warn(LOG_PREFIX, 'Could not remove a restored note.', error);
+            }
+        }
     }
 }
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-shiro.8 (Rayan's fork)
+
+- Background pictures: the reply after a picture gets back other extensions' one-off notes from the request that made the picture (for example Guided Generations' guided response, or any `/inject … ephemeral=true`). SillyTavern deletes those when that request ends, so the reply used to be written without them. Notes still in place are left alone, and the restored ones are removed again afterwards.
+- The note for that reply now carries the picture prompt ("It shows: …", plus which image is which with Include Persona), so the reply reaches the moment the picture shows instead of going another way.
+
 ## 0.2.0-shiro.7 (Rayan's fork)
 
 - The picture tool is offered on every request again, including the reply after a background picture. Leaving it out of one request changed the front of the prompt and invalidated Gemini's whole prompt cache for that reply.
