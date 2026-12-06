@@ -53,7 +53,15 @@ import {
 } from './src/auto.js';
 import { FRAMES, FRAME_VALUES, normalizeFrame, readFrameLine, withFrameLine } from './src/persona.js';
 import { retryFrame, retryTarget } from './src/retry.js';
-import { COOLDOWN_NOTE, followUpNote as buildFollowUpNote, promptsToRestore, snapshotPrompts } from './src/notes.js';
+import {
+    COOLDOWN_NOTE,
+    anchorKey,
+    followUpNote as buildFollowUpNote,
+    followUpRecordFor,
+    promptsToRestore,
+    snapshotPrompts,
+    storablePrompts,
+} from './src/notes.js';
 
 const MODULE = 'spicyapi';
 const LOG_PREFIX = '[SpicyAPI]';
@@ -1263,6 +1271,14 @@ async function runFollowUp({ chatId, lastAtCall, note, picturePrompt = '', frame
             context.setExtensionPrompt(key, entry.value, entry.position, entry.depth, entry.scan, entry.role, entry.filter);
             restored.push([key, entry]);
         }
+        // Remembered with the chat, so a swipe or regenerate of this reply gets the same notes.
+        if (note) {
+            const state = chatAutoState();
+            if (state) {
+                state.lastFollowUp = { anchor: anchorKey(lastAtCall), note: followUpNote, carried: storablePrompts(restored) };
+                context.saveMetadataDebounced?.();
+            }
+        }
         for (let attempt = 1; attempt <= 2; attempt++) {
             followUpRecalled = false;
             const before = context.chat?.at(-1);
@@ -1373,11 +1389,65 @@ function toolCallingState() {
 }
 
 /** Puts the tag instruction into the prompt of normal generations when the user wants it. */
-function onGenerationStarted(type) {
+function onGenerationStarted(type, _options, dryRun) {
     const s = settings();
     const wanted = s.autoPictures && s.autoTag && s.autoTagInject && Boolean(s.apiKey) && type !== 'quiet' && type !== 'impersonate';
     ctx().setExtensionPrompt?.(INSTRUCTION_KEY, wanted ? tagInstruction(s.autoTagName) : '', PROMPT_IN_CHAT, INSTRUCTION_DEPTH, false, PROMPT_ROLE_SYSTEM);
-    setToolNote(toolNoteFor(type));
+    const replay = (type === 'swipe' || type === 'regenerate') && !dryRun && !followUpRunning ? followUpReplay() : null;
+    if (replay) {
+        replayFollowUp(replay);
+    } else {
+        setToolNote(toolNoteFor(type));
+    }
+}
+
+/** The saved record of the reply after a background picture, when this generation replaces it. */
+function followUpReplay() {
+    try {
+        const record = chatAutoState()?.lastFollowUp;
+        return record?.note ? followUpRecordFor(record, ctx().chat) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * A swipe or regenerate of the reply after a background picture: the same note and the same
+ * one-off notes from other extensions as the original reply, taken away again when it ends.
+ */
+function replayFollowUp(record) {
+    const context = ctx();
+    setToolNote(record.note);
+    const restored = [];
+    for (const [key, entry] of promptsToRestore(record.carried || {}, context.extensionPrompts)) {
+        try {
+            context.setExtensionPrompt(key, entry.value, entry.position, entry.depth, entry.scan, entry.role);
+            restored.push([key, entry]);
+        } catch (error) {
+            console.warn(LOG_PREFIX, 'Could not restore a note for the swipe.', error);
+        }
+    }
+    let done = false;
+    const cleanUp = () => {
+        if (done) return;
+        done = true;
+        for (const [key, entry] of restored) {
+            try {
+                if (context.extensionPrompts?.[key]?.value === entry.value) {
+                    context.setExtensionPrompt(key, '', entry.position, entry.depth, entry.scan, entry.role);
+                }
+            } catch {
+                // Nothing to clear.
+            }
+        }
+    };
+    const types = context.eventTypes;
+    if (typeof context.eventSource?.once === 'function') {
+        context.eventSource.once(types.GENERATION_ENDED, cleanUp);
+        context.eventSource.once(types.GENERATION_STOPPED, cleanUp);
+    } else {
+        setTimeout(cleanUp, 120000);
+    }
 }
 
 /**

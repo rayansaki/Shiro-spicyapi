@@ -42,3 +42,30 @@ test('one-off notes deleted since the picture call come back; notes still in pla
     assert.equal(restore[0][1].role, 1);
     assert.deepEqual(promptsToRestore(snapshot, {}).map(([key]) => key).sort(), ['SCRIPT_PROMPT_instruct', 'shuri_rulebook']);
 });
+
+import { anchorKey, followUpRecordFor, storablePrompts } from '../src/notes.js';
+
+const msg = (extra = {}) => ({ is_user: false, is_system: false, mes: '', send_date: '2026-12-06T14:00:00.000Z', ...extra });
+
+test('a swipe of the reply after a picture is recognised', () => {
+    const anchor = msg({ mes: '', extra: { reasoning: 'thinking', media: [{ url: 'p.png' }] } });
+    const reply = msg({ mes: 'The reply.', send_date: '2026-12-06T14:00:30.000Z' });
+    const record = { anchor: anchorKey(anchor), note: '[A picture…]' };
+    assert.equal(followUpRecordFor(record, [msg({ is_user: true, mes: 'hi', send_date: 'a' }), anchor, reply]), record, 'swipe: reply still there');
+    assert.equal(followUpRecordFor(record, [msg({ is_user: true, mes: 'hi', send_date: 'a' }), anchor]), record, 'regenerate: reply already removed');
+});
+
+test('later replies, edits and other chats are not mistaken for it', () => {
+    const anchor = msg({ is_user: true, mes: 'Rayan killed the engine.' });
+    const record = { anchor: anchorKey(anchor), note: '[A picture…]' };
+    const reply = msg({ mes: 'The reply.', send_date: 'b' });
+    assert.equal(followUpRecordFor(record, [anchor, reply, msg({ is_user: true, mes: 'next', send_date: 'c' }), msg({ mes: 'later', send_date: 'd' })]), null);
+    assert.equal(followUpRecordFor(record, [{ ...anchor, mes: 'edited text' }, reply]), null);
+    assert.equal(followUpRecordFor(record, [anchor, msg({ is_system: true, mes: 'picture', send_date: 'e' })]), null, 'a picture message after the reply');
+    assert.equal(followUpRecordFor({}, [anchor, reply]), null);
+});
+
+test('only plain values of the restored notes are kept', () => {
+    const stored = storablePrompts([['SCRIPT_PROMPT_instruct', { value: '[Take the following…]', position: 1, depth: 0, scan: true, role: 1, filter: () => true }], ['empty', { value: '' }]]);
+    assert.deepEqual(stored, { SCRIPT_PROMPT_instruct: { value: '[Take the following…]', position: 1, depth: 0, scan: true, role: 1 } });
+});

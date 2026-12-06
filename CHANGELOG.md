@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-shiro.9 (Rayan's fork)
+
+- Background pictures: a swipe or regenerate of the reply after a picture gets the same picture note and the same one-off notes from other extensions as the original reply (before, it got the cooldown note). The extension saves a small record in the chat's data (which message the reply follows, the note, the restored one-off notes), so this also works after a reload. Only the latest picture's reply is remembered; no new picture is made on a swipe.
+
 ## 0.2.0-shiro.8 (Rayan's fork)
 
 - Background pictures: the reply after a picture gets back other extensions' one-off notes from the request that made the picture (for example Guided Generations' guided response, or any `/inject … ephemeral=true`). SillyTavern deletes those when that request ends, so the reply used to be written without them. Notes still in place are left alone, and the restored ones are removed again afterwards.

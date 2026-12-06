@@ -58,3 +58,39 @@ export function promptsToRestore(snapshot, current) {
     const now = current && typeof current === 'object' ? current : {};
     return Object.entries(snapshot || {}).filter(([key]) => !String(now[key]?.value ?? '').trim());
 }
+
+/**
+ * Identifies the message a reply follows, so a swipe or regenerate of the reply after a background
+ * picture can be recognised later (also after a reload). Adding the picture to that message changes
+ * neither its date nor its text, so the key stays the same.
+ */
+export function anchorKey(message) {
+    if (!message || typeof message !== 'object') return '';
+    return `${message.send_date ?? ''}|${message.is_user ? 1 : 0}|${String(message.mes ?? '').length}`;
+}
+
+/**
+ * The saved record of the reply after a background picture, when the generation starting now
+ * replaces that reply (a swipe or regenerate), otherwise null. Works whether SillyTavern has
+ * already removed the old reply (regenerate) or not (swipe).
+ * @param {{anchor?: string}} record
+ * @param {any[]} chat
+ */
+export function followUpRecordFor(record, chat) {
+    if (!record?.anchor || !Array.isArray(chat) || !chat.length) return null;
+    const last = chat[chat.length - 1];
+    const previous = chat.length > 1 ? chat[chat.length - 2] : null;
+    if (anchorKey(last) === record.anchor) return record;
+    if (previous && anchorKey(previous) === record.anchor && last && !last.is_user && !last.is_system) return record;
+    return null;
+}
+
+/** The one-off notes to keep in the record: plain values only (no filter functions). */
+export function storablePrompts(entries) {
+    const copy = {};
+    for (const [key, entry] of entries || []) {
+        if (!entry || !String(entry.value ?? '').trim()) continue;
+        copy[key] = { value: String(entry.value), position: entry.position, depth: entry.depth, scan: Boolean(entry.scan), role: entry.role };
+    }
+    return copy;
+}
