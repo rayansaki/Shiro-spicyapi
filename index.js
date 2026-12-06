@@ -97,6 +97,7 @@ const INSTRUCTION_KEY = 'spicyapi_picture_tag';
 // SillyTavern's extension prompt position "in chat" and role "system" (script.js).
 const PROMPT_IN_CHAT = 1;
 const PROMPT_ROLE_SYSTEM = 0;
+const PROMPT_ROLE_USER = 1;
 const INSTRUCTION_DEPTH = 1;
 // Messages that never start an automatic picture: SillyTavern's own quiet and impersonated
 // generations, greetings, and messages posted by commands or extensions.
@@ -1154,22 +1155,57 @@ async function toolAction(args) {
 
 // -- "Make pictures in the background" ------------------------------------------------------
 
-// The note goes in as role user (the last argument of setExtensionPrompt: 0 system, 1 user). A
-// system message in the middle of the chat is merged into Gemini's system instruction at the
-// front, which invalidates the whole prompt cache; a user message at the end only changes the end.
-const FOLLOW_UP_PROMPT_KEY = 'spicyapi_background_picture';
-const FOLLOW_UP_NOTE = '[A picture of this moment is being made and will appear above your reply. Continue the story from here; do not describe the picture or mention it.]';
+// Notes about the picture tool, at the end of the prompt as role user (the last argument of
+// setExtensionPrompt: 0 system, 1 user). A system message in the middle of the chat is merged into
+// Gemini's system instruction at the front, which invalidates the whole prompt cache; a user
+// message at the end only changes the end. The tool itself stays offered on every request: its
+// definition is part of the front of the prompt too, so offering it on some requests and not on
+// others would also invalidate the cache. The notes tell the AI when not to use it instead.
+const TOOL_NOTE_KEY = 'spicyapi_tool_note';
+// The reply right after a background picture.
+const FOLLOW_UP_NOTE = '[A picture of this moment is being made and will appear above your reply. Do not call the picture tool again in this reply. Continue the story from here; do not describe the picture or mention it.]';
+// Later replies while the cooldown (or today's limit for automatic pictures) would refuse a picture.
+const COOLDOWN_NOTE = '[A picture was shown recently. Do not call the picture tool in this reply.]';
 
 // Whether the tool was registered as a stealth tool (decided at registration, like its fields).
 let backgroundToolActive = false;
-// True while the extension's own follow-up reply is generated: the tool is not offered then.
+// True while the extension's own follow-up reply is generated.
 let followUpRunning = false;
+// The note for the follow-up reply being generated ('' for none), used instead of the usual one.
+let followUpNote = null;
+// Set when the AI calls the tool again during a follow-up reply instead of replying.
+let followUpRecalled = false;
+
+function setToolNote(text) {
+    try {
+        ctx().setExtensionPrompt?.(TOOL_NOTE_KEY, text || '', PROMPT_IN_CHAT, 0, false, PROMPT_ROLE_USER);
+    } catch (error) {
+        console.warn(LOG_PREFIX, 'Could not set the picture tool note.', error);
+    }
+}
+
+/** True when the cooldown or today's limit would refuse an automatic picture right now. */
+function autoPictureBlocked() {
+    const s = settings();
+    const state = chatAutoState();
+    if (state && !cooldownAllows({ replies: countReplies(ctx().chat), lastReplies: state.autoReplies, every: parseEvery(s.autoEvery) })) {
+        return true;
+    }
+    const cap = parseLimit(s.autoDailyCap);
+    return cap !== null && autoSpend.spentToday() + autoReserved >= cap - 1e-9;
+}
 
 /**
  * The tool is a stealth tool here, so SillyTavern saves no tool-call box and stops after this
  * returns. The picture starts in the background, and the model is asked for its next reply at once.
  */
 async function backgroundToolAction(prompt, frame) {
+    if (followUpRunning) {
+        // The AI called the tool again instead of writing the reply after a picture: no second
+        // picture; runFollowUp removes the empty message and asks once more.
+        followUpRecalled = true;
+        return 'No picture.';
+    }
     const context = ctx();
     const chatId = context.getCurrentChatId?.();
     // The reasoning-only message that asked for the picture. SillyTavern keeps it (it has
@@ -1192,7 +1228,11 @@ async function backgroundToolAction(prompt, frame) {
     return started ? 'The picture is being made.' : 'No picture.';
 }
 
-/** Asks the model for its next reply once SillyTavern has finished the stealth tool call. */
+/**
+ * Asks the model for its next reply once SillyTavern has finished the stealth tool call. If the AI
+ * calls the tool again instead of replying, the empty message is removed and the reply asked for
+ * once more; a second time, it stops with a notice, so it can never loop.
+ */
 async function runFollowUp({ chatId, lastAtCall, note }) {
     const context = ctx();
     try {
@@ -1203,20 +1243,43 @@ async function runFollowUp({ chatId, lastAtCall, note }) {
         // Something else happened meanwhile (the user wrote, or a reply was made): leave it.
         if (context.chat?.at(-1) !== lastAtCall) return;
         followUpRunning = true;
-        if (note) context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, FOLLOW_UP_NOTE, 1, 0, false, 1);
-        // `depth: 1` continues the way SillyTavern does after a tool call: the text box is not
-        // sent as a user message.
-        await context.generate('normal', { depth: 1 });
+        // After a refused picture the usual cooldown note applies; after a started one, this one.
+        followUpNote = note ? FOLLOW_UP_NOTE : (autoPictureBlocked() ? COOLDOWN_NOTE : '');
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            followUpRecalled = false;
+            const before = context.chat?.at(-1);
+            // `depth: 1` continues the way SillyTavern does after a tool call: the text box is not
+            // sent as a user message.
+            await context.generate('normal', { depth: 1 });
+            await untilNotGenerating();
+            if (!followUpRecalled) return;
+            if (context.getCurrentChatId?.() !== chatId) return;
+            await removeEmptyReply(before);
+            if (attempt === 2) {
+                toastr.warning('The AI asked for another picture instead of replying. Press Send with an empty box to continue.', 'SpicyAPI', { timeOut: 10000 });
+            }
+        }
     } catch (error) {
         console.warn(LOG_PREFIX, 'The reply after the picture could not be started.', error);
         toastr.warning('The picture is being made, but the next reply could not be started. Press Send with an empty box to continue.', 'SpicyAPI', { timeOut: 10000 });
     } finally {
         followUpRunning = false;
-        try {
-            context.setExtensionPrompt(FOLLOW_UP_PROMPT_KEY, '', 1, 0, false, 1);
-        } catch {
-            // Nothing to clear.
-        }
+        followUpNote = null;
+        followUpRecalled = false;
+        setToolNote('');
+    }
+}
+
+/** Deletes the empty reasoning-only message a refused tool call left at the end of the chat. */
+async function removeEmptyReply(before) {
+    const context = ctx();
+    const last = context.chat?.at(-1);
+    if (!last || last === before || last.is_user || last.is_system) return;
+    if (String(last.mes || '').trim() || last.extra?.media?.length) return;
+    try {
+        await context.deleteLastMessage?.();
+    } catch (error) {
+        console.warn(LOG_PREFIX, 'Could not remove the empty message.', error);
     }
 }
 
@@ -1263,7 +1326,7 @@ function registerPictureTool() {
         parameters,
         action: toolAction,
         formatMessage: () => 'The AI asked SpicyAPI for a picture.',
-        shouldRegister: () => autoEnabled('tool') && Boolean(settings().apiKey) && !followUpRunning,
+        shouldRegister: () => autoEnabled('tool') && Boolean(settings().apiKey),
         stealth: backgroundToolActive,
     });
 }
@@ -1286,6 +1349,22 @@ function onGenerationStarted(type) {
     const s = settings();
     const wanted = s.autoPictures && s.autoTag && s.autoTagInject && Boolean(s.apiKey) && type !== 'quiet' && type !== 'impersonate';
     ctx().setExtensionPrompt?.(INSTRUCTION_KEY, wanted ? tagInstruction(s.autoTagName) : '', PROMPT_IN_CHAT, INSTRUCTION_DEPTH, false, PROMPT_ROLE_SYSTEM);
+    setToolNote(toolNoteFor(type));
+}
+
+/**
+ * The note about the picture tool for this generation: the follow-up note during the reply after a
+ * background picture, the cooldown note while a picture would be refused, otherwise none.
+ */
+function toolNoteFor(type) {
+    if (type === 'quiet' || type === 'impersonate') return '';
+    if (followUpRunning && followUpNote !== null) return followUpNote;
+    if (!autoEnabled('tool') || !settings().apiKey || toolCallingState() !== 'ready') return '';
+    try {
+        return autoPictureBlocked() ? COOLDOWN_NOTE : '';
+    } catch {
+        return '';
+    }
 }
 
 /**

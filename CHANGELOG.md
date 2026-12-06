@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-shiro.7 (Rayan's fork)
+
+- The picture tool is offered on every request again, including the reply after a background picture. Leaving it out of one request changed the front of the prompt and invalidated Gemini's whole prompt cache for that reply.
+- Notes at the end of the prompt (as user messages, which keeps the cache) tell the AI when not to use the tool: after a background picture ("A picture of this moment is being made … Do not call the picture tool again in this reply …"), and on later replies while the cooldown or today's limit would refuse a picture ("A picture was shown recently. Do not call the picture tool in this reply."). The cooldown note applies with background pictures on or off.
+- If the AI calls the tool anyway in the reply after a background picture, no second picture is made: the empty message is removed and the reply asked for once more; a second time, it stops with a notice.
+
 ## 0.2.0-shiro.6 (Rayan's fork)
 
 - Background pictures: the one-off note for the reply after a picture is sent as a user message instead of a system message. Gemini (through OpenRouter) merges system messages into the system instruction at the front of the prompt, so the note invalidated the whole prompt cache on that reply.
